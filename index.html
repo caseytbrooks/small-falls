@@ -7,7 +7,7 @@
 <meta name="robots" content="noindex">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<script>window.HUB_UI_VERSION=2612291609;/*BOOT*/</script>
+<script>window.HUB_UI_VERSION=2612291617;/*BOOT*/</script>
 <style>@font-face {
   font-family: "Jersey 15";
   font-weight: 400;
@@ -1665,7 +1665,47 @@ if (typeof module !== "undefined") module.exports = HubLogic;
       localStorage.setItem("hub." + k, JSON.stringify(v));
     } catch (e) {
     }
+    if (SAFE[k]) keep(k, v);
   };
+  const SAFE = { conf: (v) => {
+    C = v;
+  }, queue: (v) => {
+    Q = v;
+  } };
+  const box = new Promise((y) => {
+    try {
+      const r = indexedDB.open("hub", 1);
+      r.onupgradeneeded = () => r.result.createObjectStore("kv");
+      r.onsuccess = () => y(r.result);
+      r.onerror = () => y(null);
+    } catch (e) {
+      y(null);
+    }
+  });
+  const keep = (k, v) => {
+    const t = JSON.stringify(v);
+    box.then((d) => {
+      try {
+        d && d.transaction("kv", "readwrite").objectStore("kv").put(t, k);
+      } catch (e) {
+      }
+    });
+  };
+  const kept = (k) => box.then((d) => new Promise((y) => {
+    if (!d) return y();
+    const r = d.transaction("kv").objectStore("kv").get(k);
+    r.onsuccess = () => y(r.result && JSON.parse(r.result));
+    r.onerror = () => y();
+  }));
+  async function restore() {
+    const names2 = Object.keys(SAFE), got = await Promise.race([Promise.all(names2.map(kept)), new Promise((y) => setTimeout(y, 2e3))]).catch(() => 0), was = got && got[names2.indexOf("conf")];
+    if (was && (!C.k || C.k == was.k && C.url == was.url)) {
+      names2.forEach((k, i) => got[i] !== void 0 && SAFE[k](got[i]));
+      if (web && web.me && !C.mode) C = { ...C, mode: "phone", me: web.me };
+    }
+    save("conf", C);
+    save("queue", Q);
+  }
   const load = (k, d) => {
     try {
       return JSON.parse(localStorage.getItem("hub." + k)) ?? d;
@@ -1831,8 +1871,8 @@ if (typeof module !== "undefined") module.exports = HubLogic;
       const r = await api("cal", { from, to });
       if (r.error) throw r.error;
       const wide = EV.from && (from < EV.from || to > EV.to) && EV.at && from <= EV.to && to >= EV.from;
-      const keep = wide ? EV.list.filter((e) => (e.endDate || e.date) < from || e.date > to) : [];
-      EV = { from: wide && EV.from < from ? EV.from : from, to: wide && EV.to > to ? EV.to : to, at: Date.now(), list: keep.concat(r.events) };
+      const keep2 = wide ? EV.list.filter((e) => (e.endDate || e.date) < from || e.date > to) : [];
+      EV = { from: wide && EV.from < from ? EV.from : from, to: wide && EV.to > to ? EV.to : to, at: Date.now(), list: keep2.concat(r.events) };
       Q.filter((o) => o.t[0] == "e").forEach(applyLocal);
       save("events", EV);
     } catch (e) {
@@ -1983,15 +2023,15 @@ if (typeof module !== "undefined") module.exports = HubLogic;
     if (S.sheet || e && /INPUT|TEXTAREA|SELECT/.test(e.tagName) && $("dev").contains(e)) dirty = true;
     else render();
   }
-  function around(root, html, keep) {
+  function around(root, html, keep2) {
     const t = document.createElement("div");
     t.innerHTML = html;
-    const twin = keep && keep.id && t.querySelector("#" + CSS.escape(keep.id)), path = (e, r) => {
+    const twin = keep2 && keep2.id && t.querySelector("#" + CSS.escape(keep2.id)), path = (e, r) => {
       const a = [];
       for (; e != r; e = e.parentNode) a.unshift(e);
       return a;
     };
-    const now = twin ? path(keep, root) : [], next = twin ? path(twin, t) : [];
+    const now = twin ? path(keep2, root) : [], next = twin ? path(twin, t) : [];
     if (!twin || now.length != next.length || now.some((e, i) => e.tagName != next[i].tagName)) {
       root.innerHTML = html;
       return;
@@ -2003,7 +2043,7 @@ if (typeof module !== "undefined") module.exports = HubLogic;
       while (e.nextSibling) e.nextSibling.remove();
       while (above.firstChild != n) e.before(above.firstChild);
       while (n.nextSibling) e.parentNode.append(n.nextSibling);
-      if (e != keep) {
+      if (e != keep2) {
         [...e.attributes].forEach((a) => n.hasAttribute(a.name) || e.removeAttribute(a.name));
         [...n.attributes].forEach((a) => e.getAttribute(a.name) != a.value && e.setAttribute(a.name, a.value));
       }
@@ -2260,6 +2300,7 @@ if (typeof module !== "undefined") module.exports = HubLogic;
     conf({ url: "", k: "", mode: "" });
     D = null;
     Q = [];
+    save("queue", Q);
     try {
       ["data", "queue", "events", "rev", "at"].forEach((k) => localStorage.removeItem("hub." + k));
     } catch (e) {
@@ -2279,6 +2320,9 @@ if (typeof module !== "undefined") module.exports = HubLogic;
     touched = Date.now();
   };
   function start() {
+    restore().then(() => setTimeout(begin));
+  }
+  function begin() {
     if (native && C.mode) {
       native.wall(C.mode == "wall");
       native.config(C.url, C.k, C.mode == "wall" ? "" : C.me);
@@ -2313,8 +2357,8 @@ if (typeof module !== "undefined") module.exports = HubLogic;
     const ev = (d, k) => eventsOn(d).filter((e) => d != t || !e.time || (L.readTime(e.end || e.time) ?? 1440) >= m - 30).slice(0, k).map((e) => `<p><b>${e.time ? clock(e.time) : "All day"}</b> ${esc(e.name)}</p>`).join("") || "<p>Nothing planned</p>";
     const w = wx(t), meals = D.meals.filter((x) => x.date == t && x.name).sort((a, b2) => MEALS.indexOf(a.meal) - MEALS.indexOf(b2.meal)), lists = D.lists.filter((l) => /home/i.test(l.show || ""));
     const info = `<section class="p info"><div><p class="clock pf">${L.showTime(m).replace(/ .M/, "")}</p><p class="pf" style="font-size:1.3em">${fmt(t, { weekday: "long", month: "long", day: "numeric" })}</p></div><div>${W ? `<p><b>${W.t}° ${SKY(W.code).toLowerCase()}</b></p>${w ? `<p class="d">High ${w.hi}°, low ${w.lo}°${w.snow >= 0.1 ? `. ${w.snow.toFixed(1)} in. of snow` : w.pop >= 30 ? `. ${w.pop}% chance of rain or snow` : ""}</p>` : ""}` : ""}${n > 3 ? `<p class="d" style="margin-top:.4em">Meals</p><p><b>${esc(meals.map((x) => x.name).join(", ") || "Not picked yet")}</b></p>` : ""}</div><div><p class="d">Today</p>${ev(t, n > 3 ? 3 : 4)}</div>${n < 4 ? `<div><p class="d">Meals today</p>${meals.map((x) => `<p><b>${esc(x.meal)}</b> ${esc(x.name)}</p>`).join("") || "<p>Not picked yet</p>"}</div><div><p class="d">Tomorrow</p>${ev(L.plus(t, 1), 2)}</div>${lists.length ? `<div class="f">${lists.slice(0, 3).map((l) => b(["list", l.name], esc(l.name), "chip")).join("")}</div>` : ""}` : ""}</section>`;
-    const box = (D.inbox || []).length;
-    return [set("Hub name", "Small Falls"), `<div class="quad grow ${n == 3 ? "" : n > 3 ? "many" : "few"}">${info}${on().map(quad).join("")}</div>${box ? `<button class="row" ${act("go", "inbox")}>${ic("mic")}<span class="g">${box} ${box == 1 ? "thing" : "things"} from Hey Google ${box == 1 ? "is" : "are"} waiting for a spot</span><b>Sort</b></button>` : ""}${sync.ok === false ? `<p class="p d">${esc(sync.fail)}</p>` : ""}`];
+    const box2 = (D.inbox || []).length;
+    return [set("Hub name", "Small Falls"), `<div class="quad grow ${n == 3 ? "" : n > 3 ? "many" : "few"}">${info}${on().map(quad).join("")}</div>${box2 ? `<button class="row" ${act("go", "inbox")}>${ic("mic")}<span class="g">${box2} ${box2 == 1 ? "thing" : "things"} from Hey Google ${box2 == 1 ? "is" : "are"} waiting for a spot</span><b>Sort</b></button>` : ""}${sync.ok === false ? `<p class="p d">${esc(sync.fail)}</p>` : ""}`];
   } });
   const T = (id) => N.tasks.find((t) => t.id == id);
   const doneBy = (t, p) => L.doneOn(N, t, p, today());
@@ -2327,9 +2371,9 @@ if (typeof module !== "undefined") module.exports = HubLogic;
   const taskRow = (t, p, { edit, info } = {}) => {
     const d = p ? doneBy(t, p) : null, q = P(p) || people(t)[0];
     const sub = info || [t.when != "Any time" ? t.when : "", roomNote(t)].filter(Boolean).join(". ");
-    const words = `<span class="g"><span class="nm">${esc(t.n)}</span>${sub ? `<br><span class="d">${esc(sub)}</span>` : ""}</span>`, box = `<span class="box ${d ? "on" : ""}">${d ? "✓" : ""}</span>`;
+    const words = `<span class="g"><span class="nm">${esc(t.n)}</span>${sub ? `<br><span class="d">${esc(sub)}</span>` : ""}</span>`, box2 = `<span class="box ${d ? "on" : ""}">${d ? "✓" : ""}</span>`;
     const tap = act(d ? "undone" : "done", d ? d.id : t.id, p || "");
-    return edit ? `<div class="rowline" style="${q ? col(q) : ""}"><button class="row ck" ${tap} aria-label="${d ? "Put back" : "Finish"} ${esc(t.n)}">${box}</button><button class="row ${d ? "x" : ""}" ${act("edit", t.id)} aria-label="Edit ${esc(t.n)}">${words}${p ? "" : people(t).slice(0, 3).map((p2) => face(p2, 1.5)).join("")}<span class="pts">+${t.pts}</span></button></div>` : `<button class="row ${d ? "x" : ""}" ${tap} style="${q ? col(q) : ""}">${box}${words}<span class="pts">+${t.pts}</span></button>`;
+    return edit ? `<div class="rowline" style="${q ? col(q) : ""}"><button class="row ck" ${tap} aria-label="${d ? "Put back" : "Finish"} ${esc(t.n)}">${box2}</button><button class="row ${d ? "x" : ""}" ${act("edit", t.id)} aria-label="Edit ${esc(t.n)}">${words}${p ? "" : people(t).slice(0, 3).map((p2) => face(p2, 1.5)).join("")}<span class="pts">+${t.pts}</span></button></div>` : `<button class="row ${d ? "x" : ""}" ${tap} style="${q ? col(q) : ""}">${box2}${words}<span class="pts">+${t.pts}</span></button>`;
   };
   const mine = (p, priv) => L.todayFor(N, p, snowDay(), priv);
   const open = (p, priv) => mine(p, priv).filter((t) => !doneBy(t, p));
@@ -3223,6 +3267,9 @@ if (typeof module !== "undefined") module.exports = HubLogic;
     S.gw = p;
     S.plan = "";
   };
+  SAFE.gym = (v) => {
+    G = v;
+  };
   let G = load("gym", null);
   const keepGym = () => save("gym", G);
   const myEx = () => (D.workouts || []).filter((x) => x.name && x.plan && whoIds(x.who).includes(gme()));
@@ -3470,11 +3517,11 @@ if (typeof module !== "undefined") module.exports = HubLogic;
   const perUnit = (r) => r.dim == "weight" ? `${usd(r.rate * 16)} a pound, ${usd(r.rate)} an ounce` : r.dim == "liquid" ? `${usd(r.rate)} a fluid ounce, ${usd(r.rate * 128)} a gallon` : `${usd(r.rate)} each piece`;
   sheet("deal", () => {
     const l = deals(), B = L.best(l), name = (i) => "Item " + "ABCDEFGH"[i];
-    const box = (i, k, t, x = "") => `<label><span>${t}</span><input id="dl${i}${k}" data-live="dl|${i}|${k}" value="${esc(l[i][k])}" inputmode="decimal" ${x}></label>`;
+    const box2 = (i, k, t, x = "") => `<label><span>${t}</span><input id="dl${i}${k}" data-live="dl|${i}|${k}" value="${esc(l[i][k])}" inputmode="decimal" ${x}></label>`;
     const say = B.win >= 0 ? `<b>${name(B.win)} is the better deal.</b> It costs ${B.less}% less for the same amount.` : B.same ? "<b>They cost the same.</b> Pick the one you like." : B.mixed ? "These are measured in different ways (weight, liquid or count), so they can’t be compared. Each price is worked out below." : "Fill in one item to see its real price, or two to compare.";
     return ["Which is the better deal?", `<p class="row" style="background:var(--btn);color:#1c1a10;display:block" role="status">${say}</p>${l.map((d, i) => {
       const r = B.r[i];
-      return `<section class="st deal ${B.win == i ? "win" : ""}"><div class="f sp"><b class="pf" style="font-size:1.4em">${name(i)}</b>${l.length > 2 ? ib(["dlrm", i], "x", "Remove " + name(i)) : ""}</div><div class="three" style="grid-template-columns:repeat(3,1fr)">${d.deal == "multi" ? '<span class="d" style="align-self:center">Price is set by the deal below</span>' : box(i, "price", "Price ($)")}${box(i, "amt", "Size", 'placeholder="16 or 12x12"')}<label><span>Unit</span><select id="dl${i}unit" data-live="dl|${i}|unit">${Object.keys(L.UNITS).map((u) => `<option ${u == d.unit ? "selected" : ""}>${u}</option>`).join("")}</select></label></div><div class="${d.deal && DXY[d.deal].length > 1 ? "three" : "two"}" style="grid-template-columns:${d.deal && DXY[d.deal].length > 1 ? "2fr 1fr 1fr" : d.deal ? "2fr 1fr" : "1fr"}"><label><span>Deal</span><select id="dl${i}deal" data-live="dl|${i}|deal">${Object.entries(DEALS).map(([k, n]) => `<option value="${k}" ${k == d.deal ? "selected" : ""}>${n}</option>`).join("")}</select></label>${d.deal ? DXY[d.deal].map((t, j) => box(i, "xy"[j], t)).join("") : ""}</div>${r ? `<p>${r.packs > 1 ? `Pay <b>${usd(r.pay)}</b> for ${r.packs}. That’s <b>${usd(r.each)} each</b>.` : d.deal ? `You pay <b>${usd(r.pay)}</b>.` : ""} ${r.dim != "count" || L.amount(d.amt) != 1 ? perUnit(r) + "." : r.packs > 1 || d.deal ? "" : "<b>" + usd(r.each) + "</b> each."}</p>` : ""}</section>`;
+      return `<section class="st deal ${B.win == i ? "win" : ""}"><div class="f sp"><b class="pf" style="font-size:1.4em">${name(i)}</b>${l.length > 2 ? ib(["dlrm", i], "x", "Remove " + name(i)) : ""}</div><div class="three" style="grid-template-columns:repeat(3,1fr)">${d.deal == "multi" ? '<span class="d" style="align-self:center">Price is set by the deal below</span>' : box2(i, "price", "Price ($)")}${box2(i, "amt", "Size", 'placeholder="16 or 12x12"')}<label><span>Unit</span><select id="dl${i}unit" data-live="dl|${i}|unit">${Object.keys(L.UNITS).map((u) => `<option ${u == d.unit ? "selected" : ""}>${u}</option>`).join("")}</select></label></div><div class="${d.deal && DXY[d.deal].length > 1 ? "three" : "two"}" style="grid-template-columns:${d.deal && DXY[d.deal].length > 1 ? "2fr 1fr 1fr" : d.deal ? "2fr 1fr" : "1fr"}"><label><span>Deal</span><select id="dl${i}deal" data-live="dl|${i}|deal">${Object.entries(DEALS).map(([k, n]) => `<option value="${k}" ${k == d.deal ? "selected" : ""}>${n}</option>`).join("")}</select></label>${d.deal ? DXY[d.deal].map((t, j) => box2(i, "xy"[j], t)).join("") : ""}</div>${r ? `<p>${r.packs > 1 ? `Pay <b>${usd(r.pay)}</b> for ${r.packs}. That’s <b>${usd(r.each)} each</b>.` : d.deal ? `You pay <b>${usd(r.pay)}</b>.` : ""} ${r.dim != "count" || L.amount(d.amt) != 1 ? perUnit(r) + "." : r.packs > 1 || d.deal ? "" : "<b>" + usd(r.each) + "</b> each."}</p>` : ""}</section>`;
     }).join("")}<div class="f">${b("dladd", ic("add") + "Another item", "b q")}${b("dlclr", "Start over", "b q")}</div><p class="d">For a price per pound or ounce, put 1 as the size. For a 12-pack of 12 oz cans, put 12x12 and fl oz.</p>`];
   });
   const WEAR = { wear: "Wearing" };
@@ -4017,8 +4064,8 @@ if (typeof module !== "undefined") module.exports = HubLogic;
         }
       });
     }
-    const box = (l, v) => `<label><span>${l}</span><textarea readonly rows="3" onclick="this.select()">${esc(v)}</textarea></label>`;
-    return u ? `<p class="d">Treat these like a house key. Anyone who has one can use the hub.</p>${box("For the Android app, paste this", u + "?k=" + k)}${S.pub > 0 ? box("For an iPad or computer, open this in the browser", HOME + "#" + u + "?k=" + k) : ""}` : "<p>In the Google Sheet, use the Small Falls menu, then Connect a device.</p>";
+    const box2 = (l, v) => `<label><span>${l}</span><textarea readonly rows="3" onclick="this.select()">${esc(v)}</textarea></label>`;
+    return u ? `<p class="d">Treat these like a house key. Anyone who has one can use the hub.</p>${box2("For the Android app, paste this", u + "?k=" + k)}${S.pub > 0 ? box2("For an iPad or computer, open this in the browser", HOME + "#" + u + "?k=" + k) : ""}` : "<p>In the Google Sheet, use the Small Falls menu, then Connect a device.</p>";
   };
   const TABS = { people: "People", points: "Points", rewards: "Rewards", play: "Stickers and story", rem: "Reminders and screen", mods: "Pages", sheet: "Google Sheet", dev: "This device" };
   const weekPts = (p) => Math.round(N.tasks.filter((t) => t.on && t.who.includes(p) && (t.sea == "All year" || t.sea == L.season(today()))).reduce((a, t) => a + t.pts * ({ "Every day": 7, "School days": 5, Weekdays: 5, Weekends: 2, "When it snows": 0, "One time": 0, "Whenever we like": 0 }[t.every] ?? 7 / L.OFTEN[t.every]) / (t.kind == "any" ? t.who.length : 1), 0));
